@@ -1,0 +1,361 @@
+{
+  "name": "Order Delay Alerting (Demo)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 7 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "trigger-daily",
+      "name": "Daily 07:30 (Mon-Fri)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": "={{ $json.spreadsheetId }}",
+        "sheetName": "Orders"
+      },
+      "id": "read-orders",
+      "name": "Sheets: Read Open Orders",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Compute schedule variance for each open order and classify severity.\n// Input: rows with { orderId, promisedDate, status, ownerEmail }\n// Output: same rows enriched with { daysLate, severity }\n\nconst today = new Date();\ntoday.setHours(0, 0, 0, 0);\n\nconst SEVERITY_THRESHOLDS = {\n  warning: 3,   // days late\n  critical: 7,\n};\n\nconst results = [];\n\nfor (const item of $input.all()) {\n  const row = item.json;\n\n  if (row.status === 'completed') continue;\n\n  const promised = new Date(row.promisedDate);\n  const daysLate = Math.floor((today - promised) / (1000 * 60 * 60 * 24));\n\n  let severity = 'on_track';\n  if (daysLate >= SEVERITY_THRESHOLDS.critical) severity = 'critical';\n  else if (daysLate >= SEVERITY_THRESHOLDS.warning) severity = 'warning';\n\n  results.push({\n    json: {\n      ...row,\n      daysLate,\n      severity,\n    },\n  });\n}\n\nreturn results;"
+      },
+      "id": "classify-delays",
+      "name": "Code: Classify Delay Severity",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.severity }}",
+              "rightValue": "on_track",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "filter-needs-alert",
+      "name": "Filter: Needs Alert?",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build a plain-text alert body per order.\n// Kept intentionally simple for the demo - real projects would\n// template this with HTML and branded styling.\n\nconst results = [];\n\nfor (const item of $input.all()) {\n  const row = item.json;\n\n  const subject = row.severity === 'critical'\n    ? `[CRITICAL] Order ${row.orderId} is ${row.daysLate} days late`\n    : `[Warning] Order ${row.orderId} is ${row.daysLate} days late`;\n\n  const body = [\n    `Order: ${row.orderId}`,\n    `Promised date: ${row.promisedDate}`,\n    `Days late: ${row.daysLate}`,\n    `Severity: ${row.severity}`,\n  ].join(String.fromCharCode(10));\n\n  results.push({\n    json: {\n      ...row,\n      emailSubject: subject,\n      emailBody: body,\n    },\n  });\n}\n\nreturn results;"
+      },
+      "id": "build-alert",
+      "name": "Code: Build Alert Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.severity }}",
+              "rightValue": "critical",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-critical",
+      "name": "If: Critical?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.ownerEmail }},escalation-team@example.com",
+        "subject": "={{ $json.emailSubject }}",
+        "message": "={{ $json.emailBody }}",
+        "options": {}
+      },
+      "id": "email-critical",
+      "name": "Gmail: Escalation Alert",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1320,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.ownerEmail }}",
+        "subject": "={{ $json.emailSubject }}",
+        "message": "={{ $json.emailBody }}",
+        "options": {}
+      },
+      "id": "email-warning",
+      "name": "Gmail: Standard Alert",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1320,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": "={{ $json.spreadsheetId }}",
+        "sheetName": "Alert_Log",
+        "columns": {
+          "value": {
+            "orderId": "={{ $json.orderId }}",
+            "severity": "={{ $json.severity }}",
+            "daysLate": "={{ $json.daysLate }}",
+            "sentAt": "={{ $now.toISO() }}"
+          }
+        }
+      },
+      "id": "log-alert",
+      "name": "Sheets: Log Alert Sent",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format a minimal error notification. Real projects would include\n// run URL, node name, and truncated stack trace.\nreturn [{\n  json: {\n    subject: `Workflow error: ${$json.workflow?.name || 'unknown'}`,\n    body: $json.execution?.error?.message || 'Unknown error',\n  },\n}];"
+      },
+      "id": "format-error",
+      "name": "Code: Format Error Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "ops-team@example.com",
+        "subject": "={{ $json.subject }}",
+        "message": "={{ $json.body }}",
+        "options": {}
+      },
+      "id": "email-error",
+      "name": "Gmail: Send Error Notification",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Order Delay Alerting - Demo Workflow\n\nThis is a sanitized, generic version of a production alerting pattern: schedule trigger -> read source data -> classify by business rule -> filter -> branch by severity -> notify -> log -> handle errors.\n\nAll business logic, thresholds, and data have been replaced with generic placeholders. See README.md for context."
+      },
+      "id": "sticky-overview",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -260
+      ]
+    }
+  ],
+  "connections": {
+    "Daily 07:30 (Mon-Fri)": {
+      "main": [
+        [
+          {
+            "node": "Sheets: Read Open Orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets: Read Open Orders": {
+      "main": [
+        [
+          {
+            "node": "Code: Classify Delay Severity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Classify Delay Severity": {
+      "main": [
+        [
+          {
+            "node": "Filter: Needs Alert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter: Needs Alert?": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Alert Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Alert Message": {
+      "main": [
+        [
+          {
+            "node": "If: Critical?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If: Critical?": {
+      "main": [
+        [
+          {
+            "node": "Gmail: Escalation Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gmail: Standard Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail: Escalation Alert": {
+      "main": [
+        [
+          {
+            "node": "Sheets: Log Alert Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail: Standard Alert": {
+      "main": [
+        [
+          {
+            "node": "Sheets: Log Alert Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Code: Format Error Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Format Error Message": {
+      "main": [
+        [
+          {
+            "node": "Gmail: Send Error Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}
