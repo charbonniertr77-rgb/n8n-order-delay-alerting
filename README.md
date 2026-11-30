@@ -43,7 +43,7 @@ Most operational alerting problems reduce to the same shape:
 2. Apply a business rule to classify how far off-track each one is.
 3. Only alert on what actually needs attention (avoid alert fatigue).
 4. Branch the notification by severity - not every delay deserves the same audience.
-5. Log what was sent, so you don't spam the same alert every run.
+5. Log what was sent, to keep an audit trail (checking this log to skip repeat alerts is a natural next step, not included in this demo).
 6. Handle errors as a first-class path, not an afterthought.
 
 This structure scales from a two-person team tracking deliveries in a spreadsheet up to a multi-branch production system with dozens of nodes - the shape doesn't change, only the thresholds and data sources do.
